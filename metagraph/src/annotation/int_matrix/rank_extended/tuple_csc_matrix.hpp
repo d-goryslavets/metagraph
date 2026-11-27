@@ -1,6 +1,7 @@
 #ifndef __TUPLE_CSC_MATRIX_HPP__
 #define __TUPLE_CSC_MATRIX_HPP__
 
+#include <algorithm>
 #include <vector>
 
 #include <sdsl/packed_vector_view.hpp>
@@ -60,14 +61,18 @@ class TupleCSCMatrix : public BinaryMatrix, public MultiIntMatrix, public GetEnt
     // return entries of the matrix -- where each entry is a set of integers
     std::vector<RowTuples> get_row_tuples(std::span<const Row> rows,
                                           size_t num_threads = 1) const {
-        return decode_row_tuples(rows, [](Column) { return true; }, num_threads);
+        return decode_row_tuples(binary_matrix_.get_column_ranks(rows, num_threads), num_threads);
     }
 
+    // only the bits in |columns| are decoded from the binary matrix
     std::vector<RowTuples>
     get_row_tuples_in_columns(std::span<const Row> rows,
                               const std::unordered_set<Column> &columns,
                               size_t num_threads = 1) const {
-        return decode_row_tuples(rows, [&](Column j) { return columns.count(j); }, num_threads);
+        std::vector<Column> sorted(columns.begin(), columns.end());
+        std::sort(sorted.begin(), sorted.end());
+        return decode_row_tuples(binary_matrix_.get_column_ranks(rows, sorted, num_threads),
+                                 num_threads);
     }
 
     uint64_t num_columns() const { return binary_matrix_.num_columns(); }
@@ -94,10 +99,9 @@ class TupleCSCMatrix : public BinaryMatrix, public MultiIntMatrix, public GetEnt
     const BaseMatrix& get_binary_matrix() const { return binary_matrix_; }
 
   private:
-    // decode the tuples in the columns for which |in_columns| returns true
-    template <class InColumns>
-    std::vector<RowTuples> decode_row_tuples(std::span<const Row> rows,
-                                             const InColumns &in_columns,
+    // decode the tuples of the set bits given with their ranks in the columns
+    template <class ColumnRanks>
+    std::vector<RowTuples> decode_row_tuples(const std::vector<ColumnRanks> &column_ranks,
                                              size_t num_threads) const;
 
     BaseMatrix binary_matrix_;
@@ -135,21 +139,17 @@ uint64_t TupleCSCMatrix<BaseMatrix, Values, Delims>::num_attributes() const {
 }
 
 template <class BaseMatrix, class Values, class Delims>
-template <class InColumns>
+template <class ColumnRanks>
 inline std::vector<typename TupleCSCMatrix<BaseMatrix, Values, Delims>::RowTuples>
-TupleCSCMatrix<BaseMatrix, Values, Delims>::decode_row_tuples(std::span<const Row> rows,
-                                                              const InColumns &in_columns,
+TupleCSCMatrix<BaseMatrix, Values, Delims>::decode_row_tuples(const std::vector<ColumnRanks> &column_ranks,
                                                               size_t num_threads) const {
-    const auto &column_ranks = binary_matrix_.get_column_ranks(rows, num_threads);
-    std::vector<RowTuples> row_tuples(rows.size());
+    std::vector<RowTuples> row_tuples(column_ranks.size());
     // TODO: reshape?
     #pragma omp parallel for num_threads(num_threads)
-    for (size_t i = 0; i < rows.size(); ++i) {
+    for (size_t i = 0; i < column_ranks.size(); ++i) {
         row_tuples[i].reserve(column_ranks[i].size());
         for (auto [j, r] : column_ranks[i]) {
             assert(r >= 1 && "matches can't have zero-rank");
-            if (!in_columns(j))
-                continue;
             size_t begin = delimiters_[j].select1(r) + 1 - r;
             size_t end = delimiters_[j].select1(r + 1) - r;
             Tuple tuple;

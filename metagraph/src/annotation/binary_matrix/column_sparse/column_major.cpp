@@ -1,5 +1,8 @@
 #include "column_major.hpp"
 
+#include <algorithm>
+#include <numeric>
+
 #include "common/vectors/bit_vector_sd.hpp"
 #include "common/serialization.hpp"
 
@@ -45,13 +48,23 @@ ColumnMajor::get_rows(std::span<const Row> row_ids) const {
 
 std::vector<Vector<std::pair<ColumnMajor::Column, uint64_t>>>
 ColumnMajor::get_column_ranks(std::span<const Row> rows, size_t num_threads) const {
+    std::vector<Column> columns(columns_.size());
+    std::iota(columns.begin(), columns.end(), 0);
+    return get_column_ranks(rows, columns, num_threads);
+}
+
+std::vector<Vector<std::pair<ColumnMajor::Column, uint64_t>>>
+ColumnMajor::get_column_ranks(std::span<const Row> rows,
+                              std::span<const Column> columns,
+                              size_t num_threads) const {
     using T = Vector<std::pair<Column, uint64_t>>;
+    assert(std::is_sorted(columns.begin(), columns.end()));
 
     return get_row_data_parallel<T>(rows, num_threads, [&](std::span<const Row> row_ids) {
         std::vector<T> result(row_ids.size());
 
-        for (size_t j = 0; j < columns_.size(); ++j) {
-            assert(columns_[j]);
+        for (Column j : columns) {
+            assert(j < columns_.size() && columns_[j]);
             const bit_vector &col = *columns_[j];
 
             for (size_t i = 0; i < row_ids.size(); ++i) {

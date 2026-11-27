@@ -38,6 +38,11 @@ class BRWT : public BinaryMatrix, public GetEntrySupport {
     // query row and get ranks of each set bit in its column
     std::vector<Vector<std::pair<Column, uint64_t>>>
     get_column_ranks(std::span<const Row> rows, size_t num_threads) const;
+    // same as above, but only for the set bits in |columns| (sorted),
+    // the subtrees without these columns are not traversed
+    std::vector<Vector<std::pair<Column, uint64_t>>>
+    get_column_ranks(std::span<const Row> rows, std::span<const Column> columns,
+                     size_t num_threads) const;
     void call_rows(const std::function<void(const SetBitPositions &)> &callback,
                    bool show_progress = common::get_verbose()) const;
 
@@ -63,6 +68,11 @@ class BRWT : public BinaryMatrix, public GetEntrySupport {
     template <typename T>
     void slice_rows(std::span<const Row> rows, Vector<T> *slice,
                     ThreadPool *thread_pool = nullptr) const;
+
+    // appends the ranks of the set bits in |columns| to |result[i]| for each row_ids[i]
+    void add_column_ranks(std::span<const Row> row_ids,
+                          std::span<const Column> columns,
+                          std::span<Vector<std::pair<Column, uint64_t>>> result) const;
 
     template <typename RowT>
     std::vector<RowT> slice_rows_parallel(std::span<const Row> row_ids, size_t num_threads) const;

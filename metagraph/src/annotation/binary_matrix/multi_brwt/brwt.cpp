@@ -1,5 +1,6 @@
 #include "brwt.hpp"
 
+#include <algorithm>
 #include <queue>
 #include <numeric>
 #include <mutex>
@@ -195,6 +196,70 @@ std::vector<ColRanks> BRWT::get_column_ranks(std::span<const Row> row_ids,
     assert(check_equal(result, slice_rows_parallel<ColRanks>(row_ids, num_threads)));
 
     return result;
+}
+
+std::vector<ColRanks> BRWT::get_column_ranks(std::span<const Row> row_ids,
+                                             std::span<const Column> columns,
+                                             size_t num_threads) const {
+    assert(std::is_sorted(columns.begin(), columns.end()));
+    if (columns.size() == num_columns())
+        return get_column_ranks(row_ids, num_threads);
+
+    return get_row_data_parallel<ColRanks>(row_ids, num_threads,
+                                           [&](std::span<const Row> row_ids) {
+        std::vector<ColRanks> rows(row_ids.size());
+        add_column_ranks(row_ids, columns, rows);
+        for (ColRanks &row : rows) {
+            std::sort(row.begin(), row.end());
+        }
+        return rows;
+    });
+}
+
+void BRWT::add_column_ranks(std::span<const Row> row_ids,
+                            std::span<const Column> columns,
+                            std::span<ColRanks> result) const {
+    assert(result.size() == row_ids.size());
+    if (columns.empty())
+        return;
+
+    if (child_nodes_.empty()) {
+        // only a single column is stored in leaves
+        assert(columns.size() == 1 && columns[0] == 0);
+        for (size_t i = 0; i < row_ids.size(); ++i) {
+            if (uint64_t rank = nonzero_rows_->conditional_rank1(row_ids[i]))
+                result[i].emplace_back(0, rank);
+        }
+        return;
+    }
+
+    auto [nonzero_indices, child_row_ids] = get_nonzero_rows(row_ids);
+    if (child_row_ids.empty())
+        return;
+
+    // the requested columns of each child, in its own indexing
+    std::vector<std::vector<Column>> child_columns(child_nodes_.size());
+    for (Column j : columns) {
+        child_columns[assignments_.group(j)].push_back(assignments_.rank(j));
+    }
+
+    std::vector<ColRanks> child_result(child_row_ids.size());
+    for (size_t c = 0; c < child_nodes_.size(); ++c) {
+        if (child_columns[c].empty())
+            continue;
+
+        std::sort(child_columns[c].begin(), child_columns[c].end());
+        for (ColRanks &row : child_result) {
+            row.clear();
+        }
+        child_nodes_[c]->add_column_ranks(child_row_ids, child_columns[c], child_result);
+
+        for (size_t k = 0; k < nonzero_indices.size(); ++k) {
+            for (auto [j, rank] : child_result[k]) {
+                result[nonzero_indices[k]].emplace_back(assignments_.get(c, j), rank);
+            }
+        }
+    }
 }
 
 // Returns a pair (`nonzero_indices`, `child_row_ids`): indices into `row_ids` for

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <numeric>
 #include <random>
 
 #include "gtest/gtest.h"
@@ -6,6 +8,7 @@
 
 #include "annotation/binary_matrix/multi_brwt/brwt.hpp"
 #include "annotation/binary_matrix/multi_brwt/brwt_builders.hpp"
+#include "annotation/binary_matrix/column_sparse/column_major.hpp"
 #include "common/vectors/bit_vector_sd.hpp"
 
 
@@ -158,6 +161,68 @@ TYPED_TEST(BinaryMatrixBRWTTest, RowViewsAcrossChunkBoundaries) {
             }
         }
     }
+}
+
+// ranks restricted to a subset of columns must equal the full ranks filtered by the columns
+template <class Matrix>
+void check_column_ranks_in_columns(const Matrix &matrix, size_t num_rows, size_t num_columns) {
+    std::vector<BinaryMatrix::Row> rows(num_rows);
+    std::iota(rows.begin(), rows.end(), 0);
+    const auto all_ranks = matrix.get_column_ranks(rows, 1);
+
+    std::mt19937 rng(42);
+    for (size_t subset_size : { size_t(0), size_t(1), size_t(3), num_columns / 2, num_columns }) {
+        std::vector<BinaryMatrix::Column> columns(num_columns);
+        std::iota(columns.begin(), columns.end(), 0);
+        std::shuffle(columns.begin(), columns.end(), rng);
+        columns.resize(subset_size);
+        std::sort(columns.begin(), columns.end());
+
+        for (size_t threads : { 1, 3 }) {
+            SCOPED_TRACE(::testing::Message() << "columns=" << subset_size << ", threads=" << threads);
+            const auto ranks = matrix.get_column_ranks(rows, columns, threads);
+            ASSERT_EQ(rows.size(), ranks.size());
+            for (size_t i = 0; i < rows.size(); ++i) {
+                std::vector<std::pair<BinaryMatrix::Column, uint64_t>> expected;
+                for (auto [j, r] : all_ranks[i]) {
+                    if (std::binary_search(columns.begin(), columns.end(), j))
+                        expected.emplace_back(j, r);
+                }
+                std::vector<std::pair<BinaryMatrix::Column, uint64_t>> actual(ranks[i].begin(),
+                                                                               ranks[i].end());
+                std::sort(expected.begin(), expected.end());
+                std::sort(actual.begin(), actual.end());
+                ASSERT_EQ(expected, actual) << "row " << i;
+            }
+        }
+    }
+}
+
+BitVectorPtrArray random_columns(size_t num_rows, size_t num_columns) {
+    std::mt19937 rng(1);
+    BitVectorPtrArray columns;
+    for (size_t col = 0; col < num_columns; ++col) {
+        sdsl::bit_vector bits(num_rows, false);
+        for (size_t row = 0; row < num_rows; ++row) {
+            bits[row] = rng() % 3 == 0;
+        }
+        columns.emplace_back(new bit_vector_stat(std::move(bits)));
+    }
+    return columns;
+}
+
+TYPED_TEST(BinaryMatrixBRWTTest, ColumnRanksInColumns) {
+    constexpr size_t num_rows = 300;
+    constexpr size_t num_columns = 37;
+    auto matrix = build_matrix_from_columns<TypeParam>(random_columns(num_rows, num_columns));
+    check_column_ranks_in_columns(matrix, num_rows, num_columns);
+}
+
+TEST(ColumnMajor, ColumnRanksInColumns) {
+    constexpr size_t num_rows = 300;
+    constexpr size_t num_columns = 37;
+    ColumnMajor matrix(random_columns(num_rows, num_columns));
+    check_column_ranks_in_columns(matrix, num_rows, num_columns);
 }
 
 TYPED_TEST(BinaryMatrixBRWTTest, RemapRows) {

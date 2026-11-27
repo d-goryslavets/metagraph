@@ -28,6 +28,10 @@ class ColumnMajor : public BinaryMatrix, public GetEntrySupport {
     // query row and get ranks of each set bit in its column
     std::vector<Vector<std::pair<Column, uint64_t>>>
     get_column_ranks(std::span<const Row> rows, size_t num_threads = 1) const;
+    // same as above, but only for the set bits in |columns| (sorted)
+    std::vector<Vector<std::pair<Column, uint64_t>>>
+    get_column_ranks(std::span<const Row> rows, std::span<const Column> columns,
+                     size_t num_threads = 1) const;
     std::vector<Row> get_column(Column column) const override;
 
     void call_columns(const std::vector<Column> &columns,
