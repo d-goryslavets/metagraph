@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cassert>
-#include <deque>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -14,6 +13,7 @@
 #include "common/logger.hpp"
 #include "graph/alignment/alignment.hpp"
 #include "graph/representation/succinct/boss.hpp"
+#include "graph/representation/succinct/dbg_succinct.hpp"
 
 
 namespace mtg {
@@ -74,12 +74,19 @@ bool query_matches_at(const CoordMap &coords, const std::vector<Row> &rows, uint
     return true;
 }
 
+// the BOSS table of the graph if it is succinct, for faster navigation
+const boss::BOSS* get_boss(const DeBruijnGraph &graph) {
+    const auto *succinct = dynamic_cast<const DBGSuccinct *>(&graph);
+    return succinct ? &succinct->get_boss() : nullptr;
+}
+
 } // namespace
 
 
 ReadExtractor::ReadExtractor(const AnnotatedDBG &anno_graph, const ReadExtractionConfig &config)
       : anno_graph_(anno_graph),
         graph_(anno_graph.get_graph()),
+        boss_(get_boss(graph_)),
         matrix_(get_coordinates(anno_graph)),
         config_(config) {
     // In the other modes, the k-mers of a read are indexed in their canonical form,
@@ -165,7 +172,7 @@ ReadExtractor::Query ReadExtractor::map_query(std::string_view sequence) const {
 
 std::vector<ReadExtractor::Column>
 ReadExtractor::get_columns_containing_query(const std::vector<Row> &rows) const {
-    const auto row_tuples = matrix_.get_row_tuples(rows);
+    const auto row_tuples = matrix_.get_row_tuples(rows, config_.num_threads);
 
     // the coordinates of the last k-mer for all matches of the query prefix
     std::unordered_map<Column, std::vector<uint64_t>> matches;
@@ -213,16 +220,13 @@ void ReadExtractor::extract_from_columns(const std::vector<Query> &queries,
     Boundaries ends;
     compute_initial_boundaries(paths, valid_ranges, &starts, &ends);
 
-    std::unordered_set<Row> query_rows;
+    std::unordered_set<Row> decoded;
     for (const Query &query : queries) {
-        query_rows.insert(query.rows.begin(), query.rows.end());
+        decoded.insert(query.rows.begin(), query.rows.end());
     }
 
-    logger->trace("Traversing the graph forwards");
-    traverse_direction(true, valid_ranges, query_rows, &ends, &paths);
-
-    logger->trace("Traversing the graph backwards");
-    traverse_direction(false, valid_ranges, std::move(query_rows), &starts, &paths);
+    logger->trace("Traversing the graph");
+    traverse(valid_ranges, std::move(decoded), &starts, &ends, &paths);
 
     logger->trace("Reconstructing the paths");
     for (Column j : columns) {
@@ -241,7 +245,7 @@ ReadExtractor::initialise_paths(const std::vector<Query> &queries,
         rows.insert(rows.end(), query.rows.begin(), query.rows.end());
     }
 
-    const auto row_tuples = matrix_.get_row_tuples_in_columns(rows, columns);
+    const auto row_tuples = matrix_.get_row_tuples_in_columns(rows, columns, config_.num_threads);
 
     Paths paths;
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -345,46 +349,102 @@ void ReadExtractor::compute_initial_boundaries(const Paths &paths,
     }
 }
 
-void ReadExtractor::traverse_direction(bool forward,
-                                       const AdmissibleRanges &valid_ranges,
-                                       std::unordered_set<Row> visited,
-                                       Boundaries *boundaries,
-                                       Paths *paths) const {
+void ReadExtractor::traverse(const AdmissibleRanges &valid_ranges,
+                             std::unordered_set<Row> decoded,
+                             Boundaries *starts,
+                             Boundaries *ends,
+                             Paths *paths) const {
     std::unordered_set<Column> active_columns;
     for (const auto &[j, _] : valid_ranges) {
         active_columns.insert(j);
     }
 
-    std::deque<Row> queue;
-    collect_frontier(*paths, *boundaries, visited, forward, &queue, &active_columns);
+    // Both directions are traversed at once, so that a k-mer reached from either side is
+    // decoded only once. A column stays active while one of its read ends has a neighbor
+    // whose annotation is not decoded yet, so a k-mer decoded for the active columns never
+    // has to be decoded again.
+    std::vector<Step> batch;
+    std::unordered_set<Row> in_batch;
+    PredecessorCache predecessors;
+    while (true) {
+        batch.clear();
+        in_batch.clear();
+        auto add_to_batch = [&](Row row, bool forward) {
+            if (batch.size() < config_.traversal_batch_size && !decoded.count(row)
+                    && in_batch.insert(row).second)
+                batch.push_back({ row, forward });
+        };
+        std::unordered_set<Column> unfinished;
+        collect_frontier(*paths, *ends, decoded, active_columns, true, &predecessors,
+                         add_to_batch, &unfinished);
+        collect_frontier(*paths, *starts, decoded, active_columns, false, &predecessors,
+                         add_to_batch, &unfinished);
+        // if all neighbors of the read ends are decoded and don't continue the reads,
+        // the annotations of this column don't have to be decompressed anymore
+        active_columns = std::move(unfinished);
+        if (batch.empty())
+            break;
 
-    while (queue.size()) {
-        std::vector<Row> batch;
-        while (queue.size() && batch.size() < config_.traversal_batch_size) {
-            Row row = queue.front();
-            queue.pop_front();
-            if (visited.insert(row).second)
-                batch.push_back(row);
+        // Fill the rest of the batch with the k-mers further along the graph (breadth-first).
+        // Otherwise, when only a few reads are extended, each batch would hold just the
+        // next k-mer of each read, and the row-diff paths of adjacent k-mers, which mostly
+        // coincide, would be decoded anew for each of them.
+        for (size_t i = 0; i < batch.size() && batch.size() < config_.traversal_batch_size; ++i) {
+            const auto [row, forward] = batch[i];
+            call_neighbors(row, forward, &predecessors,
+                           [&](Row next) { add_to_batch(next, forward); });
         }
 
-        if (batch.size()) {
-            const auto row_tuples = matrix_.get_row_tuples_in_columns(batch, active_columns);
+        std::vector<Row> rows;
+        rows.reserve(batch.size());
+        for (const Step &step : batch) {
+            rows.push_back(step.row);
+        }
+        const auto row_tuples = matrix_.get_row_tuples_in_columns(rows, active_columns,
+                                                                  config_.num_threads);
+        decoded.insert(rows.begin(), rows.end());
 
-            for (size_t i = 0; i < batch.size(); ++i) {
-                for (const auto &[j, coords] : row_tuples[i]) {
-                    const auto &ranges = valid_ranges.at(j);
-                    CoordMap &path = paths->at(j);
-                    for (uint64_t coord : coords) {
-                        if (is_admissible(ranges, coord))
-                            path.emplace(coord, batch[i]);
-                    }
+        for (size_t i = 0; i < rows.size(); ++i) {
+            for (const auto &[j, coords] : row_tuples[i]) {
+                const auto &ranges = valid_ranges.at(j);
+                CoordMap &path = paths->at(j);
+                for (uint64_t coord : coords) {
+                    if (is_admissible(ranges, coord))
+                        path.emplace(coord, rows[i]);
                 }
             }
-
-            refine_boundaries(*paths, active_columns, forward, boundaries);
         }
 
-        collect_frontier(*paths, *boundaries, visited, forward, &queue, &active_columns);
+        refine_boundaries(*paths, active_columns, true, ends);
+        refine_boundaries(*paths, active_columns, false, starts);
+    }
+}
+
+template <class Callback>
+void ReadExtractor::call_neighbors(Row row,
+                                   bool forward,
+                                   PredecessorCache *predecessors,
+                                   const Callback &callback) const {
+    if (forward) {
+        for (auto [next, c] : graph_.outgoing_kmers(to_node(row))) {
+            if (c != boss::BOSS::kSentinel)
+                callback(AnnotatedDBG::graph_to_anno_index(next));
+        }
+        return;
+    }
+
+    // The first characters of the predecessors, needed for skipping the dummy k-mers,
+    // are expensive to spell in BOSS. The read starts are looked up after each batch
+    // until their reads are finished, so their predecessors are cached.
+    auto [it, inserted] = predecessors->try_emplace(row);
+    if (inserted) {
+        for (auto [prev, c] : graph_.incoming_kmers(to_node(row))) {
+            if (c != boss::BOSS::kSentinel)
+                it->second.push_back(AnnotatedDBG::graph_to_anno_index(prev));
+        }
+    }
+    for (Row prev : it->second) {
+        callback(prev);
     }
 }
 
@@ -422,39 +482,29 @@ void ReadExtractor::refine_boundaries(const Paths &paths,
     }
 }
 
-template <class Queue>
+template <class Callback>
 void ReadExtractor::collect_frontier(const Paths &paths,
                                      const Boundaries &boundaries,
-                                     const std::unordered_set<Row> &visited,
+                                     const std::unordered_set<Row> &decoded,
+                                     const std::unordered_set<Column> &active_columns,
                                      bool forward,
-                                     Queue *queue,
-                                     std::unordered_set<Column> *active_columns) const {
+                                     PredecessorCache *predecessors,
+                                     const Callback &callback,
+                                     std::unordered_set<Column> *unfinished) const {
     for (const auto &[j, coords] : boundaries) {
-        if (!active_columns->count(j))
+        if (!active_columns.count(j))
             continue;
 
         const CoordMap &path = paths.at(j);
-        bool finished = true;
         for (uint64_t coord : coords) {
-            const node_index node = to_node(path.at(coord));
-            for (auto [next, c] : forward ? graph_.outgoing_kmers(node)
-                                          : graph_.incoming_kmers(node)) {
-                if (c == boss::BOSS::kSentinel)
-                    continue;
-
-                const Row next_row = AnnotatedDBG::graph_to_anno_index(next);
-                if (!visited.count(next_row)) {
+            call_neighbors(path.at(coord), forward, predecessors, [&](Row next) {
+                if (!decoded.count(next)) {
                     // the read possibly continues in this k-mer
-                    queue->push_front(next_row);
-                    finished = false;
+                    callback(next, forward);
+                    unfinished->insert(j);
                 }
-            }
+            });
         }
-
-        // if all neighbors of the read ends are visited and don't continue the reads,
-        // the annotations of this column don't have to be decompressed anymore
-        if (finished)
-            active_columns->erase(j);
     }
 }
 
@@ -533,13 +583,32 @@ void ReadExtractor::call_column_reads(Column column,
             matches.push_back({ query.pos, it->first - window_start });
         }
 
-        callback(ExtractedRead { align::spell_path(graph_, nodes), *label, std::move(matches) });
+        callback(ExtractedRead { spell(nodes), *label, std::move(matches) });
     }
 }
 
 bool ReadExtractor::has_edge(Row from, Row to) const {
+    if (boss_) {
+        // a node of DBGSuccinct is an edge of BOSS, labeled by the last character of the k-mer
+        const auto c = boss_->get_W(to_node(to)) % boss_->alph_size;
+        return c != boss::BOSS::kSentinelCode
+                && graph_.traverse(to_node(from), boss_->decode(c)) == to_node(to);
+    }
     const auto next_nodes = graph_.adjacent_outgoing_nodes(to_node(from));
     return std::find(next_nodes.begin(), next_nodes.end(), to_node(to)) != next_nodes.end();
+}
+
+std::string ReadExtractor::spell(const std::vector<node_index> &path) const {
+    if (!boss_)
+        return align::spell_path(graph_, path);
+
+    // the path is contiguous, so each next k-mer adds its last character
+    std::string sequence = graph_.get_node_sequence(path.front());
+    sequence.reserve(path.size() + graph_.get_k() - 1);
+    for (size_t i = 1; i < path.size(); ++i) {
+        sequence += boss_->decode(boss_->get_W(path[i]) % boss_->alph_size);
+    }
+    return sequence;
 }
 
 } // namespace graph

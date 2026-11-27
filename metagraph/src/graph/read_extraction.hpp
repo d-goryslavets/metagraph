@@ -19,6 +19,8 @@
 namespace mtg {
 namespace graph {
 
+namespace boss { class BOSS; }
+
 struct ReadExtractionConfig {
     // number of nodes for which the annotations are decompressed at once
     uint64_t traversal_batch_size = 500;
@@ -28,6 +30,8 @@ struct ReadExtractionConfig {
     uint64_t flank_length = 25'000;
     // maximum distance between the first and the last k-mer of the span covering all queries
     uint64_t max_query_distance = 25'000;
+    // number of threads for decompressing the annotations of a batch
+    size_t num_threads = 1;
 };
 
 
@@ -115,27 +119,46 @@ class ReadExtractor {
                                     Boundaries *starts,
                                     Boundaries *ends) const;
 
-    // |visited| is the set of rows already added to |paths|
-    void traverse_direction(bool forward,
-                            const AdmissibleRanges &valid_ranges,
-                            std::unordered_set<Row> visited,
-                            Boundaries *boundaries,
-                            Paths *paths) const;
+    // a k-mer to decode and the direction in which it was reached
+    struct Step {
+        Row row;
+        bool forward;
+    };
+
+    // extend the reads from |starts| backwards and from |ends| forwards,
+    // |decoded| is the set of rows whose annotations are already added to |paths|
+    void traverse(const AdmissibleRanges &valid_ranges,
+                  std::unordered_set<Row> decoded,
+                  Boundaries *starts,
+                  Boundaries *ends,
+                  Paths *paths) const;
 
     void refine_boundaries(const Paths &paths,
                            const std::unordered_set<Column> &active_columns,
                            bool forward,
                            Boundaries *boundaries) const;
 
-    // add the unvisited neighbors of the boundary k-mers to |queue| and
-    // remove the columns without such neighbors from |active_columns|
-    template <class Queue>
+    // the predecessors of k-mers, except for the dummy ones
+    using PredecessorCache = std::unordered_map<Row, std::vector<Row>>;
+
+    // call the neighbors of the boundary k-mers in |active_columns| that are not decoded
+    // yet, and add the columns with such neighbors to |unfinished|
+    template <class Callback>
     void collect_frontier(const Paths &paths,
                           const Boundaries &boundaries,
-                          const std::unordered_set<Row> &visited,
+                          const std::unordered_set<Row> &decoded,
+                          const std::unordered_set<Column> &active_columns,
                           bool forward,
-                          Queue *queue,
-                          std::unordered_set<Column> *active_columns) const;
+                          PredecessorCache *predecessors,
+                          const Callback &callback,
+                          std::unordered_set<Column> *unfinished) const;
+
+    // call the successors (or predecessors) of the k-mer, except for the dummy ones
+    template <class Callback>
+    void call_neighbors(Row row,
+                        bool forward,
+                        PredecessorCache *predecessors,
+                        const Callback &callback) const;
 
     void call_column_reads(Column column,
                            const CoordMap &coords,
@@ -144,8 +167,13 @@ class ReadExtractor {
 
     bool has_edge(Row from, Row to) const;
 
+    // the sequence of a contiguous path of k-mers
+    std::string spell(const std::vector<DeBruijnGraph::node_index> &path) const;
+
     const AnnotatedDBG &anno_graph_;
     const DeBruijnGraph &graph_;
+    // set if the graph is DBGSuccinct
+    const boss::BOSS *boss_;
     const annot::matrix::MultiIntMatrix &matrix_;
     const ReadExtractionConfig config_;
 };

@@ -3,6 +3,7 @@
 #include <cassert>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -28,7 +29,7 @@ using mtg::graph::ExtractedRead;
 
 namespace {
 
-// Writes each record immediately. Thread-safe.
+// Writes records to a file or the standard output. Thread-safe.
 class RecordWriter {
   public:
     // writes to the standard output if |filename| is empty
@@ -44,7 +45,16 @@ class RecordWriter {
     void write(const std::string &record) {
         std::lock_guard<std::mutex> lock(mutex_);
         std::ostream &out = file_.is_open() ? file_ : std::cout;
-        out << record << '\n' << std::flush;
+        out << record << '\n';
+        if (!out)
+            throw std::runtime_error(fmt::format("Cannot write extracted reads to '{}'", name_));
+    }
+
+    // make the records written so far visible to the reader of the output
+    void flush() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::ostream &out = file_.is_open() ? file_ : std::cout;
+        out.flush();
         if (!out)
             throw std::runtime_error(fmt::format("Cannot write extracted reads to '{}'", name_));
     }
@@ -95,19 +105,24 @@ Json::Value read_to_json(const ExtractedRead &read, const std::vector<ReadQuery>
 int extract_reads(const Config &config,
                   const AnnotatedDBG &anno_graph,
                   const graph::align::DBGAlignerConfig *aligner_config) {
-    const graph::ReadExtractor extractor(anno_graph, {
+    const graph::ReadExtractionConfig extraction_config {
         .traversal_batch_size = config.traversal_batch_size,
         .column_batch_size = config.column_batch_size,
         .flank_length = config.flank_length,
         .max_query_distance = config.max_query_distance,
-    });
+    };
 
     RecordWriter writer(config.outfbase);
 
     Json::StreamWriterBuilder json_builder;
     json_builder["indentation"] = ""; // one object per line
 
-    auto extract = [&](std::vector<ReadQuery> &queries) {
+    // |num_threads| threads decompress the annotations for these queries
+    auto extract = [&](std::vector<ReadQuery> &queries, size_t num_threads) {
+        graph::ReadExtractionConfig task_config = extraction_config;
+        task_config.num_threads = num_threads;
+        const graph::ReadExtractor extractor(anno_graph, task_config);
+
         std::vector<std::string_view> sequences;
         sequences.reserve(queries.size());
         for (auto &[sequence, alignment] : queries) {
@@ -123,6 +138,7 @@ int extract_reads(const Config &config,
                             : read_to_string(read, queries));
             ++num_reads;
         });
+        writer.flush();
         logger->trace("Extracted {} reads for query '{}'{}", num_reads, queries[0].sequence.name,
                       queries.size() > 1 ? fmt::format(" and {} more", queries.size() - 1) : "");
     };
@@ -136,10 +152,24 @@ int extract_reads(const Config &config,
 
         // a task that throws on a worker would terminate the process:
         // keep the first error and rethrow it
+        // each task is a single query, or all queries of the file if they are queried jointly
+        std::vector<std::vector<ReadQuery>> tasks;
+        seq_io::FastaParser fasta_parser(file, config.forward_and_reverse);
+        for (const seq_io::kseq_t &kseq : fasta_parser) {
+            if (tasks.empty() || !config.joint_query)
+                tasks.emplace_back();
+            tasks.back().push_back({ { seq_count++, kseq.name.s, kseq.seq.s }, {} });
+            num_bp += kseq.seq.l;
+        }
+
+        // the tasks run in parallel, a single task decompresses the annotations in parallel
+        const size_t num_threads = get_num_threads();
+        const size_t threads_per_task = tasks.size() == 1 ? num_threads : 1;
+
         std::exception_ptr error;
         std::mutex error_mutex;
-        ThreadPool thread_pool(get_num_threads(), 1000);
-        auto enqueue = [&](std::vector<ReadQuery>&& queries) {
+        ThreadPool thread_pool(threads_per_task == 1 ? num_threads : 1, 1000);
+        for (auto &queries : tasks) {
             thread_pool.enqueue([&](std::vector<ReadQuery> &queries) {
                 try {
                     {
@@ -147,26 +177,14 @@ int extract_reads(const Config &config,
                         if (error)
                             return;
                     }
-                    extract(queries);
+                    extract(queries, threads_per_task);
                 } catch (...) {
                     std::lock_guard<std::mutex> lock(error_mutex);
                     if (!error)
                         error = std::current_exception();
                 }
-            }, std::move(queries));
-        };
-
-        std::vector<ReadQuery> queries;
-        seq_io::FastaParser fasta_parser(file, config.forward_and_reverse);
-        for (const seq_io::kseq_t &kseq : fasta_parser) {
-            queries.push_back({ { seq_count++, kseq.name.s, kseq.seq.s }, {} });
-            num_bp += kseq.seq.l;
-            if (!config.joint_query)
-                enqueue(std::exchange(queries, {}));
+            }, std::ref(queries));
         }
-        if (queries.size())
-            enqueue(std::move(queries));
-
         thread_pool.join();
         if (error)
             std::rethrow_exception(error);
