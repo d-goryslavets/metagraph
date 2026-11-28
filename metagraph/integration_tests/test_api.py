@@ -32,6 +32,7 @@ class TestAPIBase(TestingBase):
 
         cls._build_graph(fasta_path, graph_path, 6, 'succinct', mode=mode)
         cls._annotate_graph(fasta_path, graph_path, annotation_path_base, anno_repr)
+        cls.graph_path, cls.annotation_path = graph_path, annotation_path
 
         cls.host = '127.0.0.1'
         os.environ['NO_PROXY'] = cls.host
@@ -734,6 +735,42 @@ class TestAPIClientWithCoordinates(TestAPIBase):
         self.assertEqual(df['kmer_count'].sum(), self.expected_matches)
         self.assertEqual(df['kmer_coords'].size, self.sample_query_expected_rows)
         self.assertTrue(df['kmer_coords'].map(lambda x: isinstance(x, str)).all())
+
+    def test_api_extract_reads(self):
+        client = GraphClientJson(self.host, self.port)
+        if self.mode != 'basic':
+            with self.assertRaises(RuntimeError) as context:
+                client.extract_reads(self.sample_query)
+            self.assertIn('basic mode', str(context.exception))
+            return
+
+        # the server returns the same reads as the command line
+        query_path = self.tempdir.name + '/reads_query.fa'
+        with open(query_path, 'w') as f:
+            f.write(f'>0\n{self.sample_query}\n')
+        res = subprocess.run([METAGRAPH, 'query', '--query-mode', 'reads', '--fwd-and-reverse',
+                              '--flank-length', '20', '-i', self.graph_path,
+                              '-a', self.annotation_path, query_path],
+                             stdout=subprocess.PIPE, check=True)
+        expected = sorted(tuple(line.split('\t')[2:4])
+                          for line in res.stdout.decode().splitlines())
+        self.assertGreater(len(expected), 0)
+
+        reads = client.extract_reads(self.sample_query, flank_length=20, fwd_and_reverse=True)
+        self.assertEqual(sorted((r['read'], r['sample']) for r in reads), expected)
+        self.assertEqual(reads, sorted(reads, key=lambda r: (r['queries'][0]['id'],
+                                                             r['sample'], r['read'])))
+
+        df = GraphClient(self.host, self.port).extract_reads(self.sample_query,
+                                                             flank_length=20,
+                                                             fwd_and_reverse=True)
+        self.assertEqual(len(df), len(expected))
+
+    def test_api_extract_reads_options_require_reads_mode(self):
+        ret = requests.post(url=f'http://{self.host}:{self.port}/search',
+                            json={'FASTA': f'>0\n{self.sample_query}', 'flank_length': 20})
+        self.assertEqual(ret.status_code, 400)
+        self.assertIn("require 'query_reads'", ret.json()['error'])
 
 
 # No canonical mode for Protein alphabets

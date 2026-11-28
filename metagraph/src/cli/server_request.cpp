@@ -12,8 +12,9 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
     // "graphs" and "in_ram" are read by the server. Older Python clients send "count_labels"
     check_request_fields(json, { "FASTA", "align", "discovery_fraction", "min_exact_match",
                                  "max_num_nodes_per_seq_char", "top_labels", "query_coords",
-                                 "query_counts", "with_signature", "abundance_sum", "graphs",
-                                 "in_ram", "count_labels" });
+                                 "query_counts", "with_signature", "abundance_sum", "query_reads",
+                                 "flank_length", "fwd_and_reverse", "graphs", "in_ram",
+                                 "count_labels" });
     if (json["FASTA"].isNull())
         throw std::invalid_argument("Missing or null 'FASTA' field. Provide input sequences in FASTA format.");
 
@@ -40,7 +41,9 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
     }
 
     config.num_top_labels = json.get("top_labels", config.num_top_labels).asInt();
-    if (json.get("query_coords", false).asBool()) {
+    if (json.get("query_reads", false).asBool()) {
+        config.query_mode = READS;
+    } else if (json.get("query_coords", false).asBool()) {
         config.query_mode = COORDS;
     } else if (json.get("query_counts", false).asBool()) {
         config.query_mode = COUNTS;
@@ -51,6 +54,20 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
     } else {
         config.query_mode = MATCHES;
     }
+
+    // read extraction only
+    if (!json["flank_length"].isNull()) {
+        if (!json["flank_length"].isUInt64())
+            throw std::invalid_argument("'flank_length' must be a non-negative integer");
+        config.flank_length = json["flank_length"].asUInt64();
+    }
+    config.forward_and_reverse
+            = json.get("fwd_and_reverse", config.forward_and_reverse).asBool();
+    if (config.query_mode != READS
+            && (!json["flank_length"].isNull() || !json["fwd_and_reverse"].isNull()))
+        throw std::invalid_argument("'flank_length' and 'fwd_and_reverse' require 'query_reads'");
+    if (config.query_mode == READS && request.align)
+        throw std::invalid_argument("'query_reads' can't be combined with 'align'");
     return request;
 }
 

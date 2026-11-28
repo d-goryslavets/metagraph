@@ -97,6 +97,26 @@ class GraphClientJson:
 
         return search_results
 
+    def extract_reads(self, sequence: Union[str, Iterable[str]],
+                      flank_length: Union[None, int] = None,
+                      fwd_and_reverse: bool = False,
+                      graphs: Union[None, List[str]] = None) -> List[JsonDict]:
+        """
+        Extract the reads (or genome segments) that contain the sequences. Needs an
+        annotation with k-mer coordinates.
+
+        :param  flank_length:     Length of the flanks extracted around the query
+                                  [default: the server's --flank-length]
+        :param  fwd_and_reverse:  Also query the reverse complements
+        :returns: One JSON object per read, ordered by query, label and read
+        """
+        param_dict = {"query_reads": True, "fwd_and_reverse": fwd_and_reverse}
+        if flank_length is not None:
+            param_dict["flank_length"] = flank_length
+        if graphs is not None:
+            param_dict["graphs"] = graphs
+        return self._json_seq_query(sequence, param_dict, "search")
+
     def align(self, sequence: Union[str, Iterable[str]],
               min_exact_match: float = DEFAULT_DISCOVERY_FRACTION,
               max_alternative_alignments: int = 1,
@@ -244,6 +264,18 @@ class GraphClient:
                                            max_num_nodes_per_seq_char)
 
         return helpers.df_from_align_result(json_obj)
+
+    def extract_reads(self, sequence: Union[str, Iterable[str]],
+                      flank_length: Union[None, int] = None,
+                      fwd_and_reverse: bool = False) -> pd.DataFrame:
+        """
+        See GraphClientJson.extract_reads
+
+        :return:    A data frame with one row per read
+        """
+        json_obj = self._json_client.extract_reads(sequence, flank_length=flank_length,
+                                                   fwd_and_reverse=fwd_and_reverse)
+        return pd.DataFrame(json_obj)
 
     def column_labels(self) -> List[str]:
         return self._json_client.column_labels()

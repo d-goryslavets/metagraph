@@ -102,20 +102,18 @@ Json::Value read_to_json(const ExtractedRead &read, const std::vector<ReadQuery>
     return root;
 }
 
-int extract_reads(const Config &config,
-                  const AnnotatedDBG &anno_graph,
-                  const graph::align::DBGAlignerConfig *aligner_config) {
+void call_extracted_reads(const Config &config,
+                          const AnnotatedDBG &anno_graph,
+                          const graph::align::DBGAlignerConfig *aligner_config,
+                          const std::vector<std::string> &files,
+                          const ReadCallback &callback,
+                          const std::function<void()> &on_task_done) {
     const graph::ReadExtractionConfig extraction_config {
         .traversal_batch_size = config.traversal_batch_size,
         .column_batch_size = config.column_batch_size,
         .flank_length = config.flank_length,
         .max_query_distance = config.max_query_distance,
     };
-
-    RecordWriter writer(config.outfbase);
-
-    Json::StreamWriterBuilder json_builder;
-    json_builder["indentation"] = ""; // one object per line
 
     // |num_threads| threads decompress the annotations for these queries
     auto extract = [&](std::vector<ReadQuery> &queries, size_t num_threads) {
@@ -133,19 +131,18 @@ int extract_reads(const Config &config,
 
         size_t num_reads = 0;
         extractor.call_reads(sequences, [&](ExtractedRead&& read) {
-            writer.write(config.output_json
-                            ? Json::writeString(json_builder, read_to_json(read, queries))
-                            : read_to_string(read, queries));
+            callback(read, queries);
             ++num_reads;
         });
-        writer.flush();
+        if (on_task_done)
+            on_task_done();
         logger->trace("Extracted {} reads for query '{}'{}", num_reads, queries[0].sequence.name,
                       queries.size() > 1 ? fmt::format(" and {} more", queries.size() - 1) : "");
     };
 
     // ids are unique across all files, as the reads are written to the same output
     size_t seq_count = 0;
-    for (const auto &file : config.fnames) {
+    for (const auto &file : files) {
         logger->trace("Parsing sequences from file '{}'", file);
         Timer timer;
         size_t num_bp = 0;
@@ -192,9 +189,28 @@ int extract_reads(const Config &config,
         logger->trace("File '{}' with {} base pairs was processed in {:.3f} sec, throughput: {:.1f} bp/s",
                       file, num_bp, timer.elapsed(), (double)num_bp / timer.elapsed());
     }
+}
 
+int extract_reads(const Config &config,
+                  const AnnotatedDBG &anno_graph,
+                  const graph::align::DBGAlignerConfig *aligner_config) {
+    RecordWriter writer(config.outfbase);
+
+    Json::StreamWriterBuilder json_builder;
+    json_builder["indentation"] = ""; // one object per line
+
+    call_extracted_reads(config, anno_graph, aligner_config, config.fnames,
+        [&](const ExtractedRead &read, const std::vector<ReadQuery> &queries) {
+            writer.write(config.output_json
+                            ? Json::writeString(json_builder, read_to_json(read, queries))
+                            : read_to_string(read, queries));
+        },
+        [&]() { writer.flush(); }
+    );
     return 0;
 }
+
+
 
 } // namespace cli
 } // namespace mtg

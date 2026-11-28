@@ -24,6 +24,7 @@
 #include "server_cache.hpp"
 #include "server_request.hpp"
 #include "traverse.hpp"
+#include "extract_reads.hpp"
 #include "cli/load/load_annotation.hpp"
 
 
@@ -36,9 +37,49 @@ using namespace mtg::graph;
 using HttpServer = SimpleWeb::Server<SimpleWeb::HTTP>;
 
 
+// The reads that contain the request sequences, ordered by query, label and read
+Json::Value process_read_extraction_request(const SearchRequest &request,
+                                            const graph::AnnotatedDBG &anno_graph) {
+    const auto &config = request.config;
+    if (!dynamic_cast<const annot::matrix::MultiIntMatrix *>(
+                &anno_graph.get_annotator().get_matrix())) {
+        throw std::invalid_argument("Annotation does not support read extraction "
+                                    "(needs k-mer coordinates)");
+    }
+
+    // the query code reads files, see process_search_request
+    utils::TempFile tf(config.tmp_dir);
+    tf.ofstream() << request.fasta;
+    tf.ofstream().close();
+
+    // (first query id, label, read) -> JSON
+    std::vector<std::tuple<uint64_t, std::string, std::string, Json::Value>> reads;
+    std::mutex reads_mutex;
+    call_extracted_reads(config, anno_graph, nullptr, { tf.name() },
+        [&](const graph::ExtractedRead &read, const std::vector<ReadQuery> &queries) {
+            Json::Value json = read_to_json(read, queries);
+            std::lock_guard<std::mutex> lock(reads_mutex);
+            reads.emplace_back(queries[0].sequence.id, read.label, read.sequence,
+                               std::move(json));
+        }
+    );
+    std::sort(reads.begin(), reads.end(), [](const auto &a, const auto &b) {
+        return std::tie(std::get<0>(a), std::get<1>(a), std::get<2>(a))
+                < std::tie(std::get<0>(b), std::get<1>(b), std::get<2>(b));
+    });
+
+    Json::Value response(Json::arrayValue);
+    for (auto &read : reads) {
+        response.append(std::move(std::get<3>(read)));
+    }
+    return response;
+}
+
 Json::Value process_search_request(const SearchRequest &request,
                                    const graph::AnnotatedDBG &anno_graph) {
     const auto &config = request.config;
+    if (config.query_mode == READS)
+        return process_read_extraction_request(request, anno_graph);
 
     // Throw client an error if they try to query coordinates/kmer-counts on unsupported indexes
     if ((config.query_mode == COUNTS || config.query_mode == COUNTS_SUM)

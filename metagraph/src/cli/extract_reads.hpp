@@ -1,6 +1,7 @@
 #ifndef __EXTRACT_READS_HPP__
 #define __EXTRACT_READS_HPP__
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,6 +32,23 @@ std::string read_to_string(const graph::ExtractedRead &read,
 // The same as a JSON object
 Json::Value read_to_json(const graph::ExtractedRead &read,
                          const std::vector<ReadQuery> &queries);
+
+// Called for every extracted read with the queries it was extracted for.
+// It may be called from several threads at once.
+using ReadCallback = std::function<void(const graph::ExtractedRead &read,
+                                        const std::vector<ReadQuery> &queries)>;
+
+/**
+ * Extract the reads that contain the sequences from |files| and pass them to |callback|.
+ * |on_task_done| (if set) is called after all reads of a task (a query, or all queries
+ * of a file with --joint-query) were passed to |callback|.
+ */
+void call_extracted_reads(const Config &config,
+                          const graph::AnnotatedDBG &anno_graph,
+                          const graph::align::DBGAlignerConfig *aligner_config,
+                          const std::vector<std::string> &files,
+                          const ReadCallback &callback,
+                          const std::function<void()> &on_task_done = {});
 
 /**
  * Extract the reads that contain the sequences from files |config.fnames|. Write them to
