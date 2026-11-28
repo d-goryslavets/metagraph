@@ -114,8 +114,17 @@ class ReadExtractor {
     AdmissibleRanges build_admissible_ranges(const Paths &paths,
                                              const std::vector<Query> &queries) const;
 
+    // The neighbors of k-mers, except for the dummy ones. Navigating the graph is expensive
+    // and the same k-mers are visited repeatedly (by the columns sharing them, and by the
+    // frontier, the batch filling and the edge checks), so each is computed once per extraction.
+    struct NeighborCache {
+        std::unordered_map<Row, std::vector<Row>> successors;
+        std::unordered_map<Row, std::vector<Row>> predecessors;
+    };
+
     void compute_initial_boundaries(const Paths &paths,
                                     const AdmissibleRanges &valid_ranges,
+                                    NeighborCache *neighbors,
                                     Boundaries *starts,
                                     Boundaries *ends) const;
 
@@ -129,6 +138,7 @@ class ReadExtractor {
     // |decoded| is the set of rows whose annotations are already added to |paths|
     void traverse(const AdmissibleRanges &valid_ranges,
                   std::unordered_set<Row> decoded,
+                  NeighborCache *neighbors,
                   Boundaries *starts,
                   Boundaries *ends,
                   Paths *paths) const;
@@ -136,10 +146,8 @@ class ReadExtractor {
     void refine_boundaries(const Paths &paths,
                            const std::unordered_set<Column> &active_columns,
                            bool forward,
+                           NeighborCache *neighbors,
                            Boundaries *boundaries) const;
-
-    // the predecessors of k-mers, except for the dummy ones
-    using PredecessorCache = std::unordered_map<Row, std::vector<Row>>;
 
     // call the neighbors of the boundary k-mers in |active_columns| that are not decoded
     // yet, and add the columns with such neighbors to |unfinished|
@@ -149,23 +157,20 @@ class ReadExtractor {
                           const std::unordered_set<Row> &decoded,
                           const std::unordered_set<Column> &active_columns,
                           bool forward,
-                          PredecessorCache *predecessors,
+                          NeighborCache *neighbors,
                           const Callback &callback,
                           std::unordered_set<Column> *unfinished) const;
 
-    // call the successors (or predecessors) of the k-mer, except for the dummy ones
-    template <class Callback>
-    void call_neighbors(Row row,
-                        bool forward,
-                        PredecessorCache *predecessors,
-                        const Callback &callback) const;
+    // the successors (or predecessors) of the k-mer, except for the dummy ones
+    const std::vector<Row>& get_neighbors(Row row, bool forward, NeighborCache *neighbors) const;
 
     void call_column_reads(Column column,
                            const CoordMap &coords,
                            const std::vector<Query> &queries,
+                           NeighborCache *neighbors,
                            const std::function<void(ExtractedRead&&)> &callback) const;
 
-    bool has_edge(Row from, Row to) const;
+    bool has_edge(Row from, Row to, NeighborCache *neighbors) const;
 
     // the sequence of a contiguous path of k-mers
     std::string spell(const std::vector<DeBruijnGraph::node_index> &path) const;
