@@ -100,6 +100,7 @@ class GraphClientJson:
     def extract_reads(self, sequence: Union[str, Iterable[str]],
                       flank_length: Union[None, int] = None,
                       fwd_and_reverse: bool = False,
+                      joint_query: bool = False,
                       graphs: Union[None, List[str]] = None) -> List[JsonDict]:
         """
         Extract the reads (or genome segments) that contain the sequences. Needs an
@@ -108,9 +109,13 @@ class GraphClientJson:
         :param  flank_length:     Length of the flanks extracted around the query
                                   [default: the server's --flank-length]
         :param  fwd_and_reverse:  Also query the reverse complements
+        :param  joint_query:      Extract only the reads that contain all the sequences
+                                  (can't be combined with fwd_and_reverse)
         :returns: One JSON object per read, ordered by query, label and read
         """
         param_dict = {"query_reads": True, "fwd_and_reverse": fwd_and_reverse}
+        if joint_query:
+            param_dict["joint_query"] = True
         if flank_length is not None:
             param_dict["flank_length"] = flank_length
         if graphs is not None:
@@ -267,14 +272,16 @@ class GraphClient:
 
     def extract_reads(self, sequence: Union[str, Iterable[str]],
                       flank_length: Union[None, int] = None,
-                      fwd_and_reverse: bool = False) -> pd.DataFrame:
+                      fwd_and_reverse: bool = False,
+                      joint_query: bool = False) -> pd.DataFrame:
         """
         See GraphClientJson.extract_reads
 
         :return:    A data frame with one row per read
         """
         json_obj = self._json_client.extract_reads(sequence, flank_length=flank_length,
-                                                   fwd_and_reverse=fwd_and_reverse)
+                                                   fwd_and_reverse=fwd_and_reverse,
+                                                   joint_query=joint_query)
         return pd.DataFrame(json_obj)
 
     def column_labels(self) -> List[str]:

@@ -13,7 +13,7 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
     check_request_fields(json, { "FASTA", "align", "discovery_fraction", "min_exact_match",
                                  "max_num_nodes_per_seq_char", "top_labels", "query_coords",
                                  "query_counts", "with_signature", "abundance_sum", "query_reads",
-                                 "flank_length", "fwd_and_reverse", "graphs", "in_ram",
+                                 "flank_length", "fwd_and_reverse", "joint_query", "graphs", "in_ram",
                                  "count_labels" });
     if (json["FASTA"].isNull())
         throw std::invalid_argument("Missing or null 'FASTA' field. Provide input sequences in FASTA format.");
@@ -63,9 +63,14 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
     }
     config.forward_and_reverse
             = json.get("fwd_and_reverse", config.forward_and_reverse).asBool();
+    config.joint_query = json.get("joint_query", config.joint_query).asBool();
     if (config.query_mode != READS
-            && (!json["flank_length"].isNull() || !json["fwd_and_reverse"].isNull()))
-        throw std::invalid_argument("'flank_length' and 'fwd_and_reverse' require 'query_reads'");
+            && (!json["flank_length"].isNull() || !json["fwd_and_reverse"].isNull()
+                    || !json["joint_query"].isNull()))
+        throw std::invalid_argument(
+                "'flank_length', 'fwd_and_reverse' and 'joint_query' require 'query_reads'");
+    if (config.joint_query && config.forward_and_reverse)
+        throw std::invalid_argument("'joint_query' can't be combined with 'fwd_and_reverse'");
     if (config.query_mode == READS && request.align)
         throw std::invalid_argument("'query_reads' can't be combined with 'align'");
     return request;

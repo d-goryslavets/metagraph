@@ -766,6 +766,34 @@ class TestAPIClientWithCoordinates(TestAPIBase):
                                                              fwd_and_reverse=True)
         self.assertEqual(len(df), len(expected))
 
+    def test_api_extract_reads_joint(self):
+        if self.mode != 'basic':
+            return
+        # the two halves of the query, the reads must contain both
+        half = len(self.sample_query) // 2
+        queries = [self.sample_query[:half], self.sample_query[half:]]
+        query_path = self.tempdir.name + '/reads_joint_query.fa'
+        with open(query_path, 'w') as f:
+            f.write(''.join(f'>{i}\n{q}\n' for i, q in enumerate(queries)))
+        res = subprocess.run([METAGRAPH, 'query', '--query-mode', 'reads', '--joint-query',
+                              '--flank-length', '20', '-i', self.graph_path,
+                              '-a', self.annotation_path, query_path],
+                             stdout=subprocess.PIPE, check=True)
+        expected = sorted(tuple(line.split('\t')[2:4])
+                          for line in res.stdout.decode().splitlines())
+        self.assertGreater(len(expected), 0)
+
+        reads = GraphClientJson(self.host, self.port).extract_reads(
+                queries, flank_length=20, joint_query=True)
+        self.assertEqual(sorted((r['read'], r['sample']) for r in reads), expected)
+        self.assertTrue(all(len(r['queries']) == 2 for r in reads))
+
+        ret = requests.post(url=f'http://{self.host}:{self.port}/search',
+                            json={'FASTA': f'>0\n{self.sample_query}', 'query_reads': True,
+                                  'joint_query': True, 'fwd_and_reverse': True})
+        self.assertEqual(ret.status_code, 400)
+        self.assertIn("can't be combined with 'fwd_and_reverse'", ret.json()['error'])
+
     def test_api_extract_reads_options_require_reads_mode(self):
         ret = requests.post(url=f'http://{self.host}:{self.port}/search',
                             json={'FASTA': f'>0\n{self.sample_query}', 'flank_length': 20})
