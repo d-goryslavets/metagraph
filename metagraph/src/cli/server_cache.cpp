@@ -285,6 +285,7 @@ std::string make_search_cache_key(const SearchRequest &request,
         << "tl:" << config.num_top_labels << '|'
         << "al:" << (request.align ? '1' : '0') << '|'
         << "fl:" << config.flank_length << '|'
+        << "mqd:" << config.max_query_distance << '|'
         << "fr:" << (config.forward_and_reverse ? '1' : '0') << '|'
         << "jq:" << (config.joint_query ? '1' : '0') << '|'
         << "f:" << fasta.size() << ':' << fasta;

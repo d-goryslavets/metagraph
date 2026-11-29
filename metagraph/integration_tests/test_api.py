@@ -788,6 +788,14 @@ class TestAPIClientWithCoordinates(TestAPIBase):
         self.assertEqual(sorted((r['read'], r['sample']) for r in reads), expected)
         self.assertTrue(all(len(r['queries']) == 2 for r in reads))
 
+        # the halves span the whole query: a max distance below that leaves no reads
+        reads = GraphClientJson(self.host, self.port).extract_reads(
+                queries, flank_length=20, joint_query=True, max_query_distance=10 ** 6)
+        self.assertEqual(sorted((r['read'], r['sample']) for r in reads), expected)
+        reads = GraphClientJson(self.host, self.port).extract_reads(
+                queries, flank_length=20, joint_query=True, max_query_distance=0)
+        self.assertEqual(reads, [])
+
         ret = requests.post(url=f'http://{self.host}:{self.port}/search',
                             json={'FASTA': f'>0\n{self.sample_query}', 'query_reads': True,
                                   'joint_query': True, 'fwd_and_reverse': True})

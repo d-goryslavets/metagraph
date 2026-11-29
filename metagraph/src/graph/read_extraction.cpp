@@ -469,21 +469,6 @@ ReadExtractor::get_neighbors(Row row, bool forward, NeighborCache *neighbors) co
         }
     }
     return it->second;
-
-    if (forward) {
-        for (auto [next, c] : graph_.outgoing_kmers(to_node(row))) {
-            if (c != boss::BOSS::kSentinel)
-                it->second.push_back(AnnotatedDBG::graph_to_anno_index(next));
-        }
-    } else {
-        // The dummy predecessors are kept: their first characters, needed to tell them apart,
-        // take k - 2 backward steps to spell in BOSS. A dummy k-mer has no coordinates, so it
-        // is decoded once and never extends a read.
-        for (node_index prev : graph_.adjacent_incoming_nodes(to_node(row))) {
-            it->second.push_back(AnnotatedDBG::graph_to_anno_index(prev));
-        }
-    }
-    return it->second;
 }
 
 void ReadExtractor::refine_boundaries(const Paths &paths,
