@@ -138,13 +138,46 @@ void ReadExtractor::call_reads(std::span<const std::string_view> sequences,
     logger->trace("Extracting reads from {} labels matching the query "
                   "(mapping and finding the labels: {:.3f} sec)", columns.size(), timer.elapsed());
 
+    extract_in_batches(queries, columns, callback);
+}
+
+void ReadExtractor::call_reads_with_path(std::span<const node_index> nodes,
+                                         uint64_t query_pos,
+                                         std::vector<Column> columns,
+                                         const std::function<void(ExtractedRead&&)> &callback) const {
+    if (nodes.empty())
+        return;
+
+    Query query { .rows = {}, .pos = query_pos };
+    query.rows.reserve(nodes.size());
+    for (node_index node : nodes) {
+        if (node == DeBruijnGraph::npos)
+            throw std::invalid_argument("The path to extract the reads for has missing k-mers");
+        query.rows.push_back(AnnotatedDBG::graph_to_anno_index(node));
+    }
+
+    if (columns.empty()) {
+        columns = get_columns_containing_query(query.rows);
+    } else {
+        // the columns without the path are skipped when the admissible ranges are built
+        std::sort(columns.begin(), columns.end());
+        columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+    }
+    if (columns.empty())
+        return;
+
+    extract_in_batches({ query }, columns, callback);
+}
+
+void ReadExtractor::extract_in_batches(const std::vector<Query> &queries,
+                                       std::span<const Column> columns,
+                                       const std::function<void(ExtractedRead&&)> &callback) const {
     const size_t batch_size = config_.column_batch_size
                                 ? std::min<uint64_t>(config_.column_batch_size, columns.size())
                                 : columns.size();
     for (size_t i = 0; i < columns.size(); i += batch_size) {
         extract_from_columns(queries,
-                             std::span<const Column>(columns).subspan(
-                                    i, std::min(batch_size, columns.size() - i)),
+                             columns.subspan(i, std::min(batch_size, columns.size() - i)),
                              callback);
     }
 }

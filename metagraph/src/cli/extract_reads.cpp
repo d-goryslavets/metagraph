@@ -1,10 +1,12 @@
 #include "extract_reads.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <exception>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -15,6 +17,7 @@
 
 #include "cli/config/config.hpp"
 #include "common/logger.hpp"
+#include "graph/alignment/aligner_labeled.hpp"
 #include "common/threads/threading.hpp"
 #include "common/unix_tools.hpp"
 #include "seq_io/sequence_io.hpp"
@@ -25,6 +28,7 @@ namespace cli {
 
 using mtg::common::logger;
 using mtg::graph::AnnotatedDBG;
+using mtg::graph::DeBruijnGraph;
 using mtg::graph::ExtractedRead;
 
 namespace {
@@ -64,6 +68,89 @@ class RecordWriter {
     std::string name_;
     std::ofstream file_;
 };
+
+// The fraction of matches among the aligned columns (matches, mismatches, insertions and
+// deletions) of |alignment|
+double get_identity(const graph::align::Alignment &alignment) {
+    using graph::align::Cigar;
+    size_t num_columns = 0;
+    for (const auto &[op, length] : alignment.get_cigar().data()) {
+        if (op != Cigar::CLIPPED && op != Cigar::NODE_INSERTION)
+            num_columns += length;
+    }
+    return num_columns ? (double)alignment.get_cigar().get_num_matches() / num_columns : 0;
+}
+
+// Align |query| to each label of the graph and extract the reads containing each of the
+// alignments that pass the identity and coverage thresholds
+size_t extract_aligned(const Config &config,
+                       const AnnotatedDBG &anno_graph,
+                       const graph::align::DBGAlignerConfig &aligner_config,
+                       const graph::ReadExtractor &extractor,
+                       const ReadQuery &query,
+                       const ReadCallback &callback) {
+    using graph::align::Alignment;
+    const DeBruijnGraph &graph = anno_graph.get_graph();
+    const std::string &sequence = query.sequence.sequence;
+    if (sequence.empty())
+        return 0;
+
+    // the best alignment of every label is kept, however far its score is from the best label
+    graph::align::DBGAlignerConfig labeled_config = aligner_config;
+    labeled_config.rel_score_cutoff = 0;
+    const graph::align::LabeledAligner<> aligner(graph, labeled_config, anno_graph.get_annotator());
+    const auto &revised_config = aligner.get_config();
+    const auto max_score = revised_config.match_score(sequence)
+            + revised_config.left_end_bonus + revised_config.right_end_bonus;
+
+    const graph::align::AlignmentResults alignments = aligner.align(sequence);
+
+    // the alignments of different labels to the same path are merged
+    std::map<std::vector<DeBruijnGraph::node_index>, std::pair<const Alignment *,
+                                                             std::vector<graph::ReadExtractor::Column>>> paths;
+    for (const Alignment &alignment : alignments) {
+        // the reads are extracted around a contiguous path of k-mers
+        if (alignment.empty() || std::count(alignment.get_nodes().begin(), alignment.get_nodes().end(),
+                                            DeBruijnGraph::npos))
+            continue;
+        const double coverage = (double)alignment.get_query_view().size() / sequence.size();
+        if (coverage < config.alignment_min_coverage
+                || get_identity(alignment) < config.alignment_min_identity)
+            continue;
+
+        auto &[best, columns] = paths[alignment.get_nodes()];
+        if (!best || best->get_score() < alignment.get_score())
+            best = &alignment;
+        columns.insert(columns.end(), alignment.label_columns.begin(), alignment.label_columns.end());
+        // a labeled alignment without labels holds for any label with the path
+        if (alignment.label_columns.empty())
+            columns.clear();
+    }
+    logger->trace("Query '{}': {} alignments, {} distinct paths pass the thresholds",
+                  query.sequence.name, alignments.size(), paths.size());
+
+    size_t num_reads = 0;
+    for (auto &[nodes, path] : paths) {
+        const Alignment &alignment = *path.first;
+        // the aligned sequence is reported as the query, as in the other query modes
+        std::string aligned = alignment.get_offset()
+                ? graph.get_node_sequence(nodes.front()).substr(0, alignment.get_offset())
+                        + std::string(alignment.get_sequence())
+                : std::string(alignment.get_sequence());
+        const std::vector<ReadQuery> aligned_query { {
+            { query.sequence.id, query.sequence.name, std::move(aligned) },
+            cli::Alignment { alignment.get_score(), max_score,
+                             alignment.get_cigar().to_string(), alignment.get_orientation() }
+        } };
+        extractor.call_reads_with_path(nodes, alignment.get_clipping(), std::move(path.second),
+            [&](ExtractedRead&& read) {
+                callback(read, aligned_query);
+                ++num_reads;
+            }
+        );
+    }
+    return num_reads;
+}
 
 } // namespace
 
@@ -121,19 +208,23 @@ void call_extracted_reads(const Config &config,
         task_config.num_threads = num_threads;
         const graph::ReadExtractor extractor(anno_graph, task_config);
 
-        std::vector<std::string_view> sequences;
-        sequences.reserve(queries.size());
-        for (auto &[sequence, alignment] : queries) {
-            if (aligner_config)
-                alignment = align_sequence(&sequence.sequence, anno_graph.get_graph(), *aligner_config);
-            sequences.push_back(sequence.sequence);
-        }
-
         size_t num_reads = 0;
-        extractor.call_reads(sequences, [&](ExtractedRead&& read) {
-            callback(read, queries);
-            ++num_reads;
-        });
+        if (aligner_config) {
+            // the queries are not joint (checked when parsing the options)
+            assert(queries.size() == 1);
+            num_reads = extract_aligned(config, anno_graph, *aligner_config, extractor,
+                                        queries[0], callback);
+        } else {
+            std::vector<std::string_view> sequences;
+            sequences.reserve(queries.size());
+            for (const auto &query : queries) {
+                sequences.push_back(query.sequence.sequence);
+            }
+            extractor.call_reads(sequences, [&](ExtractedRead&& read) {
+                callback(read, queries);
+                ++num_reads;
+            });
+        }
         if (on_task_done)
             on_task_done();
         logger->trace("Extracted {} reads for query '{}'{}", num_reads, queries[0].sequence.name,

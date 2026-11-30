@@ -1,6 +1,8 @@
 #include "server_request.hpp"
 
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 #include "server_utils.hpp"
 
@@ -14,6 +16,7 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
                                  "max_num_nodes_per_seq_char", "top_labels", "query_coords",
                                  "query_counts", "with_signature", "abundance_sum", "query_reads",
                                  "flank_length", "max_query_distance", "fwd_and_reverse", "joint_query",
+                                 "min_identity", "min_coverage",
                                  "graphs", "in_ram", "count_labels" });
     if (json["FASTA"].isNull())
         throw std::invalid_argument("Missing or null 'FASTA' field. Provide input sequences in FASTA format.");
@@ -66,6 +69,19 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
             throw std::invalid_argument("'max_query_distance' must be a non-negative integer");
         config.max_query_distance = json["max_query_distance"].asUInt64();
     }
+    const std::pair<const char *, double *> fractions[] = {
+        { "min_identity", &config.alignment_min_identity },
+        { "min_coverage", &config.alignment_min_coverage },
+    };
+    for (const auto &[field, value] : fractions) {
+        if (json[field].isNull())
+            continue;
+        if (!json[field].isNumeric() || json[field].asDouble() < 0 || json[field].asDouble() > 1)
+            throw std::invalid_argument(std::string("'") + field + "' must be in [0, 1]");
+        if (config.query_mode != READS || !request.align)
+            throw std::invalid_argument(std::string("'") + field + "' requires 'query_reads' and 'align'");
+        *value = json[field].asDouble();
+    }
     config.forward_and_reverse
             = json.get("fwd_and_reverse", config.forward_and_reverse).asBool();
     config.joint_query = json.get("joint_query", config.joint_query).asBool();
@@ -76,8 +92,8 @@ SearchRequest parse_search_request(const Json::Value &json, const Config &server
                                     "and 'joint_query' require 'query_reads'");
     if (config.joint_query && config.forward_and_reverse)
         throw std::invalid_argument("'joint_query' can't be combined with 'fwd_and_reverse'");
-    if (config.query_mode == READS && request.align)
-        throw std::invalid_argument("'query_reads' can't be combined with 'align'");
+    if (config.joint_query && request.align)
+        throw std::invalid_argument("'joint_query' can't be combined with 'align'");
     return request;
 }
 

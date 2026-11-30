@@ -802,6 +802,38 @@ class TestAPIClientWithCoordinates(TestAPIBase):
         self.assertEqual(ret.status_code, 400)
         self.assertIn("can't be combined with 'fwd_and_reverse'", ret.json()['error'])
 
+    def test_api_extract_reads_align(self):
+        if self.mode != 'basic':
+            return
+        # a substitution in the middle: no exact match, but an alignment in each sample
+        i = len(self.sample_query) // 2
+        query = self.sample_query[:i] + ('C' if self.sample_query[i] != 'C' else 'G') \
+                + self.sample_query[i + 1:]
+        query_path = self.tempdir.name + '/reads_align_query.fa'
+        with open(query_path, 'w') as f:
+            f.write(f'>0\n{query}\n')
+        res = subprocess.run([METAGRAPH, 'query', '--query-mode', 'reads', '--align',
+                              '--flank-length', '20', '-i', self.graph_path,
+                              '-a', self.annotation_path, query_path],
+                             stdout=subprocess.PIPE, check=True)
+        expected = sorted(tuple(line.split('\t')[2:4])
+                          for line in res.stdout.decode().splitlines())
+        self.assertGreater(len(expected), 0)
+
+        client = GraphClientJson(self.host, self.port)
+        self.assertEqual(client.extract_reads(query, flank_length=20), [])
+        reads = client.extract_reads(query, flank_length=20, align=True)
+        self.assertEqual(sorted((r['read'], r['sample']) for r in reads), expected)
+        self.assertTrue(all('cigar' in r['queries'][0] for r in reads))
+        self.assertEqual(client.extract_reads(query, flank_length=20, align=True,
+                                              min_identity=1.0, min_coverage=1.0), [])
+
+        ret = requests.post(url=f'http://{self.host}:{self.port}/search',
+                            json={'FASTA': f'>0\n{query}', 'query_reads': True,
+                                  'min_identity': 0.9})
+        self.assertEqual(ret.status_code, 400)
+        self.assertIn("requires 'query_reads' and 'align'", ret.json()['error'])
+
     def test_api_extract_reads_options_require_reads_mode(self):
         ret = requests.post(url=f'http://{self.host}:{self.port}/search',
                             json={'FASTA': f'>0\n{self.sample_query}', 'flank_length': 20})

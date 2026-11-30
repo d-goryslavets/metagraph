@@ -102,7 +102,11 @@ class GraphClientJson:
                       fwd_and_reverse: bool = False,
                       joint_query: bool = False,
                       graphs: Union[None, List[str]] = None,
-                      max_query_distance: Union[None, int] = None) -> List[JsonDict]:
+                      max_query_distance: Union[None, int] = None,
+                      align: bool = False,
+                      min_identity: Union[None, float] = None,
+                      min_coverage: Union[None, float] = None,
+                      min_exact_match: Union[None, float] = None) -> List[JsonDict]:
         """
         Extract the reads (or genome segments) that contain the sequences. Needs an
         annotation with k-mer coordinates.
@@ -117,9 +121,22 @@ class GraphClientJson:
                                   graph, set it to the read length, so that only the
                                   matches within one read are extended
                                   [default: the server's --max-query-distance]
+        :param  align:            Align each query to every label and extract the reads
+                                  around the best alignment of each label, so that the query
+                                  needs no exact match (can't be combined with joint_query)
+        :param  min_identity:     With align: min fraction of matches in the aligned columns
+        :param  min_coverage:     With align: min fraction of the query covered by the alignment
+        :param  min_exact_match:  With align: min fraction of the query covered by exact seeds
+                                  [default: the server's --align-min-exact-match]
         :returns: One JSON object per read, ordered by query, label and read
         """
         param_dict = {"query_reads": True, "fwd_and_reverse": fwd_and_reverse}
+        if align:
+            param_dict["align"] = True
+        for name, value in [("min_identity", min_identity), ("min_coverage", min_coverage),
+                            ("min_exact_match", min_exact_match)]:
+            if value is not None:
+                param_dict[name] = value
         if joint_query:
             param_dict["joint_query"] = True
         if flank_length is not None:
@@ -282,7 +299,11 @@ class GraphClient:
                       flank_length: Union[None, int] = None,
                       fwd_and_reverse: bool = False,
                       joint_query: bool = False,
-                      max_query_distance: Union[None, int] = None) -> pd.DataFrame:
+                      max_query_distance: Union[None, int] = None,
+                      align: bool = False,
+                      min_identity: Union[None, float] = None,
+                      min_coverage: Union[None, float] = None,
+                      min_exact_match: Union[None, float] = None) -> pd.DataFrame:
         """
         See GraphClientJson.extract_reads
 
@@ -291,7 +312,10 @@ class GraphClient:
         json_obj = self._json_client.extract_reads(sequence, flank_length=flank_length,
                                                    fwd_and_reverse=fwd_and_reverse,
                                                    joint_query=joint_query,
-                                                   max_query_distance=max_query_distance)
+                                                   max_query_distance=max_query_distance,
+                                                   align=align, min_identity=min_identity,
+                                                   min_coverage=min_coverage,
+                                                   min_exact_match=min_exact_match)
         return pd.DataFrame(json_obj)
 
     def column_labels(self) -> List[str]:

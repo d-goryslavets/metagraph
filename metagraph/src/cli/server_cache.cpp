@@ -288,6 +288,8 @@ std::string make_search_cache_key(const SearchRequest &request,
         << "mqd:" << config.max_query_distance << '|'
         << "fr:" << (config.forward_and_reverse ? '1' : '0') << '|'
         << "jq:" << (config.joint_query ? '1' : '0') << '|'
+        << "ami:" << config.alignment_min_identity << '|'
+        << "amc:" << config.alignment_min_coverage << '|'
         << "f:" << fasta.size() << ':' << fasta;
     return oss.str();
 }

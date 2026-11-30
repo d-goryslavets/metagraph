@@ -335,6 +335,10 @@ Config::Config(int argc, char *argv[]) {
             alignment_max_nodes_per_seq_char = std::stof(get_value(i++));
         } else if (!strcmp(argv[i], "--align-min-exact-match")) {
             alignment_min_exact_match = std::stof(get_value(i++));
+        } else if (!strcmp(argv[i], "--align-min-identity")) {
+            alignment_min_identity = std::stof(get_value(i++));
+        } else if (!strcmp(argv[i], "--align-min-coverage")) {
+            alignment_min_coverage = std::stof(get_value(i++));
         } else if (!strcmp(argv[i], "--max-hull-forks")) {
             max_hull_forks = atoi(get_value(i++));
         } else if (!strcmp(argv[i], "--align-max-ram")) {
@@ -628,6 +632,20 @@ Config::Config(int argc, char *argv[]) {
     if (joint_query && (identity != QUERY || query_mode != READS)) {
         std::cerr << "Error: --joint-query requires --query-mode reads" << std::endl;
         print_usage_and_exit = true;
+    }
+
+    // each query is aligned to every label separately
+    if (joint_query && align_sequences) {
+        std::cerr << "Error: --joint-query can't be used with --align" << std::endl;
+        print_usage_and_exit = true;
+    }
+
+    for (double fraction : { alignment_min_identity, alignment_min_coverage }) {
+        if (fraction < 0 || fraction > 1) {
+            std::cerr << "Error: --align-min-identity and --align-min-coverage must be in [0, 1]"
+                      << std::endl;
+            print_usage_and_exit = true;
+        }
     }
 
     // a sequence and its reverse complement are alternatives, not parts of one query
@@ -1554,6 +1572,10 @@ if (advanced) {
             fprintf(stderr, "\t                 \t\t(ids, names, and positions of the queries are comma-separated in the output)\n");
             fprintf(stderr, "\t   --max-query-distance [INT] \tmax number of k-mers between the first and the last k-mer matching the query (or the joint queries) [25'000]\n");
             fprintf(stderr, "\t   --flank-length [INT] \tmax number of k-mers to extract on each side of the query (or the joint queries) [25'000]\n");
+            fprintf(stderr, "\t   --align \t\t\talign the query to each label and extract the sequences around its alignment\n");
+            fprintf(stderr, "\t           \t\t\t(the query needs no exact match; the best alignment of every label is used)\n");
+            fprintf(stderr, "\t   --align-min-identity [FLOAT] \tmin fraction of matches in the aligned columns [0.0]\n");
+            fprintf(stderr, "\t   --align-min-coverage [FLOAT] \tmin fraction of the query covered by the alignment [0.0]\n");
 if (advanced) {
             fprintf(stderr, "\t   --traversal-batch-size [INT] \tnumber of nodes to decompress annotations for at once [500]\n");
             fprintf(stderr, "\t   --column-batch-size [INT] \tnumber of labels to extract sequences from at once (0 for all) [0]\n");

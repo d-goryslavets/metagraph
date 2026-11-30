@@ -158,6 +158,9 @@ class Config {
     double alignment_max_ram = 200;
     // TODO: rename to min_covered_by_seeds
     double alignment_min_exact_match = 0.7;
+    // --query-mode reads with --align: the min identity and query coverage of an alignment
+    double alignment_min_identity = 0.0;
+    double alignment_min_coverage = 0.0;
     double min_fraction = 0.0;
     double max_fraction = 1.0;
     double cleaning_threshold_percentile = 0.001;

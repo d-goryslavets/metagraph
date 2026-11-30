@@ -58,6 +58,9 @@ struct ExtractedRead {
  */
 class ReadExtractor {
   public:
+    using Row = annot::matrix::BinaryMatrix::Row;
+    using Column = annot::matrix::BinaryMatrix::Column;
+
     // Throws std::invalid_argument if |anno_graph| has no k-mer coordinates or its graph is
     // not in the basic mode. |anno_graph| must outlive this object.
     ReadExtractor(const AnnotatedDBG &anno_graph, const ReadExtractionConfig &config = {});
@@ -72,9 +75,20 @@ class ReadExtractor {
     void call_reads(std::span<const std::string_view> queries,
                     const std::function<void(ExtractedRead&&)> &callback) const;
 
+    /**
+     * Calls |callback| for each read in |columns| that contains the path |nodes|, e.g. the
+     * alignment of a query to the graph, which need not match the query exactly.
+     * |query_pos| is reported as the position of the path in the query. If |columns| is
+     * empty, all columns are searched.
+     *
+     * |nodes| must be a path in the graph without missing k-mers. Thread-safe.
+     */
+    void call_reads_with_path(std::span<const DeBruijnGraph::node_index> nodes,
+                              uint64_t query_pos,
+                              std::vector<Column> columns,
+                              const std::function<void(ExtractedRead&&)> &callback) const;
+
   private:
-    using Row = annot::matrix::BinaryMatrix::Row;
-    using Column = annot::matrix::BinaryMatrix::Column;
 
     // rows (k-mers) of a single label, sorted by their coordinate
     using CoordMap = std::map<uint64_t, Row>;
@@ -99,6 +113,11 @@ class ReadExtractor {
 
     // columns with k-mers that match the entire query and have consecutive coordinates
     std::vector<Column> get_columns_containing_query(const std::vector<Row> &rows) const;
+
+    // extract the reads in batches of |config_.column_batch_size| columns
+    void extract_in_batches(const std::vector<Query> &queries,
+                            std::span<const Column> columns,
+                            const std::function<void(ExtractedRead&&)> &callback) const;
 
     void extract_from_columns(const std::vector<Query> &queries,
                               std::span<const Column> columns,

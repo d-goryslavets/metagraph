@@ -55,7 +55,13 @@ Json::Value process_read_extraction_request(const SearchRequest &request,
     // (first query id, label, read) -> JSON
     std::vector<std::tuple<uint64_t, std::string, std::string, Json::Value>> reads;
     std::mutex reads_mutex;
-    call_extracted_reads(config, anno_graph, nullptr, { tf.name() },
+    std::unique_ptr<align::DBGAlignerConfig> aligner_config;
+    if (request.align) {
+        aligner_config.reset(new align::DBGAlignerConfig(
+            initialize_aligner_config(config, anno_graph.get_graph())
+        ));
+    }
+    call_extracted_reads(config, anno_graph, aligner_config.get(), { tf.name() },
         [&](const graph::ExtractedRead &read, const std::vector<ReadQuery> &queries) {
             Json::Value json = read_to_json(read, queries);
             std::lock_guard<std::mutex> lock(reads_mutex);

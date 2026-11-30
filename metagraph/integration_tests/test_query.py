@@ -2058,10 +2058,21 @@ class TestReadExtraction(TestingBase):
             'r2': random_seq(20) + shared + random_seq(40) + cls.query_b + random_seq(10),
             'r3': shared + random_seq(600),
         }
-        cls.files = {cls.tempdir.name + '/f1.fa': ['r1', 'r2'],
-                     cls.tempdir.name + '/f2.fa': ['r3']}
+        # a gene with a different substitution in each file, so that no file matches it exactly
+        cls.gene = random_seq(60)
+
+        def substitute(seq, i):
+            return seq[:i] + ('C' if seq[i] != 'C' else 'G') + seq[i + 1:]
+
+        cls.variants = {
+            'v1': random_seq(40) + substitute(cls.gene, 15) + random_seq(40),
+            'v2': random_seq(40) + substitute(cls.gene, 45) + random_seq(40),
+        }
+        cls.files = {cls.tempdir.name + '/f1.fa': ['r1', 'r2', 'v1'],
+                     cls.tempdir.name + '/f2.fa': ['r3', 'v2']}
+        records = {**cls.reads, **cls.variants}
         for fname, names in cls.files.items():
-            cls._write_fasta(fname, [(name, cls.reads[name]) for name in names])
+            cls._write_fasta(fname, [(name, records[name]) for name in names])
         cls.file_of = {name: fname for fname, names in cls.files.items() for name in names}
 
         cls.graph = cls.tempdir.name + '/graph.dbg'
@@ -2187,6 +2198,29 @@ class TestReadExtraction(TestingBase):
         rows = self._query([('a', query)], '--align --align-min-seed-length 7')
         self.assertEqual(sorted(self.reads.values()), sorted(row.split('\t')[2] for row in rows))
 
+    @unittest.skipIf(PROTEIN_MODE, "The alignment scores are for DNA")
+    def test_align_per_label(self):
+        # each file has its own variant of the gene, found by aligning the gene to each file
+        self.assertEqual([], self._query([('g', self.gene)]))
+        expected = sorted((self.variants[v], self.file_of[v]) for v in self.variants)
+        for anno_type in self.ANNO_TYPES:
+            anno = f'{self.tempdir.name}/{anno_type}{anno_file_extension[anno_type]}'
+            rows = self._query([('g', self.gene)], '--align', anno)
+            self.assertEqual(expected, sorted(tuple(row.split('\t')[2:4]) for row in rows))
+
+        # one substitution in 60 aligned bases
+        rows = self._query([('g', self.gene)], '--align --align-min-identity 0.98 --align-min-coverage 1')
+        self.assertEqual(expected, sorted(tuple(row.split('\t')[2:4]) for row in rows))
+        self.assertEqual([], self._query([('g', self.gene)], '--align --align-min-identity 0.99'))
+
+        # the alignment is reported as the query
+        rows = [json.loads(row) for row in self._query([('g', self.gene)], '--align --json')]
+        for row in rows:
+            query = row['queries'][0]
+            self.assertIn(query['sequence'], row['read'])
+            self.assertEqual(query['read_pos'], row['read'].index(query['sequence']))
+            self.assertIn(query['cigar'], ['15=1X44=', '45=1X14='])
+
     def test_write_error(self):
         if not os.path.exists('/dev/full'):
             self.skipTest('requires /dev/full')
@@ -2199,6 +2233,8 @@ class TestReadExtraction(TestingBase):
         ('--traversal-batch-size 0', '--traversal-batch-size must be > 0'),
         ('--flank-length -1', 'must be a whole number'),
         ('--query-mode labels --joint-query', '--joint-query requires --query-mode reads'),
+        ('--joint-query --align', "--joint-query can't be used with --align"),
+        ('--align --align-min-identity 1.5', 'must be in [0, 1]'),
     ])
     def test_bad_options(self, flags, error):
         res = self._run([('a', self.shared)], flags)
