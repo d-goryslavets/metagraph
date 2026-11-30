@@ -105,44 +105,102 @@ size_t extract_aligned(const Config &config,
 
     const graph::align::AlignmentResults alignments = aligner.align(sequence);
 
-    // the alignments of different labels to the same path are merged
-    std::map<std::vector<DeBruijnGraph::node_index>, std::pair<const Alignment *,
-                                                             std::vector<graph::ReadExtractor::Column>>> paths;
+    // The reads are extracted around contiguous paths of k-mers. A chained alignment jumps
+    // between parts of the graph (npos nodes in its path), so each of its contiguous segments is
+    // a path of its own. The alignments of different labels to the same path are merged.
+    struct Path {
+        const Alignment *best = nullptr;  // the best-scoring alignment containing the path
+        size_t begin = 0;                 // the index of the first node of the path in |best|
+        std::vector<graph::ReadExtractor::Column> columns;
+        bool all_labels = false;          // an alignment without labels holds for any label
+    };
+    std::map<std::vector<DeBruijnGraph::node_index>, Path> paths;
+    size_t num_passed = 0;
+    size_t num_chained = 0;
     for (const Alignment &alignment : alignments) {
-        // the reads are extracted around a contiguous path of k-mers
-        if (alignment.empty() || std::count(alignment.get_nodes().begin(), alignment.get_nodes().end(),
-                                            DeBruijnGraph::npos))
+        if (alignment.empty())
             continue;
         const double coverage = (double)alignment.get_query_view().size() / sequence.size();
         if (coverage < config.alignment_min_coverage
                 || get_identity(alignment) < config.alignment_min_identity)
             continue;
+        ++num_passed;
 
-        auto &[best, columns] = paths[alignment.get_nodes()];
-        if (!best || best->get_score() < alignment.get_score())
-            best = &alignment;
-        columns.insert(columns.end(), alignment.label_columns.begin(), alignment.label_columns.end());
-        // a labeled alignment without labels holds for any label with the path
-        if (alignment.label_columns.empty())
-            columns.clear();
+        const auto &nodes = alignment.get_nodes();
+        if (std::find(nodes.begin(), nodes.end(), DeBruijnGraph::npos) != nodes.end())
+            ++num_chained;
+        for (auto it = nodes.begin(); it != nodes.end(); ) {
+            if (*it == DeBruijnGraph::npos) {
+                ++it;
+                continue;
+            }
+            auto end = std::find(it, nodes.end(), DeBruijnGraph::npos);
+            Path &path = paths[std::vector<DeBruijnGraph::node_index>(it, end)];
+            if (!path.best || path.best->get_score() < alignment.get_score()) {
+                path.best = &alignment;
+                path.begin = it - nodes.begin();
+            }
+            path.columns.insert(path.columns.end(),
+                                alignment.label_columns.begin(), alignment.label_columns.end());
+            path.all_labels |= alignment.label_columns.empty();
+            it = end;
+        }
     }
-    logger->trace("Query '{}': {} alignments, {} distinct paths pass the thresholds",
-                  query.sequence.name, alignments.size(), paths.size());
+    logger->trace("Query '{}': {} alignments, {} pass the thresholds ({} chained), {} distinct paths",
+                  query.sequence.name, alignments.size(), num_passed, num_chained, paths.size());
 
+    const size_t k = graph.get_k();
     size_t num_reads = 0;
     for (auto &[nodes, path] : paths) {
-        const Alignment &alignment = *path.first;
-        // the aligned sequence is reported as the query, as in the other query modes
-        std::string aligned = alignment.get_offset()
-                ? graph.get_node_sequence(nodes.front()).substr(0, alignment.get_offset())
-                        + std::string(alignment.get_sequence())
-                : std::string(alignment.get_sequence());
+        const Alignment &alignment = *path.best;
+        // the sequence spelled by the path is reported as the query, as in the other query modes
+        const size_t offset = alignment.get_offset();
+        std::string spelled = graph.get_node_sequence(alignment.get_nodes().front()).substr(0, offset)
+                                + std::string(alignment.get_sequence());
+        if (alignment.get_nodes().front() == DeBruijnGraph::npos)
+            spelled = std::string(offset, '$') + std::string(alignment.get_sequence());
+        assert(path.begin + nodes.size() + k - 1 <= spelled.size());
+        std::string aligned = spelled.substr(path.begin, nodes.size() + k - 1);
+        assert(aligned.find('$') == std::string::npos);
+
+        // the position in the query aligned to the first character of the path
+        // (node i of the alignment starts at character i - offset of its sequence)
+        uint64_t query_pos = alignment.get_clipping();
+        if (path.begin > offset) {
+            const size_t target = path.begin - offset;
+            size_t seq_pos = 0;
+            for (const auto &[op, length] : alignment.get_cigar().data()) {
+                using graph::align::Cigar;
+                if (seq_pos >= target)
+                    break;
+                switch (op) {
+                    case Cigar::MATCH:
+                    case Cigar::MISMATCH: {
+                        size_t step = std::min<size_t>(length, target - seq_pos);
+                        seq_pos += step;
+                        query_pos += step;
+                    } break;
+                    case Cigar::INSERTION:
+                        query_pos += length;
+                        break;
+                    case Cigar::DELETION:
+                        seq_pos += std::min<size_t>(length, target - seq_pos);
+                        break;
+                    case Cigar::CLIPPED:
+                    case Cigar::NODE_INSERTION:
+                        break;
+                }
+            }
+        }
+
         const std::vector<ReadQuery> aligned_query { {
             { query.sequence.id, query.sequence.name, std::move(aligned) },
             cli::Alignment { alignment.get_score(), max_score,
                              alignment.get_cigar().to_string(), alignment.get_orientation() }
         } };
-        extractor.call_reads_with_path(nodes, alignment.get_clipping(), std::move(path.second),
+        if (path.all_labels)
+            path.columns.clear();
+        extractor.call_reads_with_path(nodes, query_pos, std::move(path.columns),
             [&](ExtractedRead&& read) {
                 callback(read, aligned_query);
                 ++num_reads;
