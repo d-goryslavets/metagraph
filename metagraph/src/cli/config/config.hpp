@@ -145,6 +145,7 @@ class Config {
     size_t alignment_min_seed_length = 19;
     size_t alignment_max_seed_length = std::numeric_limits<size_t>::max();
     size_t alignment_max_num_seeds_per_locus = 1000;
+    bool alignment_all_suffix_seeds = false;
 
     double alignment_rel_score_cutoff = 0.95;
 

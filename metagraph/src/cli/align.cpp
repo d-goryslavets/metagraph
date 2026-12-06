@@ -62,6 +62,8 @@ DBGAlignerConfig initialize_aligner_config(const Config &config,
         .score_matrix = DBGAlignerConfig::ScoreMatrix{},
     };
 
+    c.all_suffix_seeds = config.alignment_all_suffix_seeds;
+
     c.set_scoring_matrix();
 
     c.print_summary();

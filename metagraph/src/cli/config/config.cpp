@@ -327,6 +327,8 @@ Config::Config(int argc, char *argv[]) {
             xdrop_override = true;
         } else if (!strcmp(argv[i], "--align-min-seed-length")) {
             alignment_min_seed_length = atoi(get_value(i++));
+        } else if (!strcmp(argv[i], "--align-all-suffix-seeds")) {
+            alignment_all_suffix_seeds = true;
         } else if (!strcmp(argv[i], "--align-max-seed-length")) {
             alignment_max_seed_length = atoi(get_value(i++));
         } else if (!strcmp(argv[i], "--align-max-num-seeds-per-locus")) {
@@ -1296,6 +1298,7 @@ if (advanced) {
             fprintf(stderr, "\n");
             fprintf(stderr, "Advanced options for seeding:\n");
             fprintf(stderr, "\t   --align-min-seed-length [INT]\t\tmin length of a seed [19]\n");
+            fprintf(stderr, "\t   --align-all-suffix-seeds \t\tseed with every match of min-seed-length, also where longer matches exist [off]\n");
             fprintf(stderr, "\t   --align-max-seed-length [INT]\t\tmax length of a seed [inf]\n");
 if (advanced) {
             fprintf(stderr, "\t   --align-min-exact-match [FLOAT] \t\tfraction of matching nucleotides required to align sequence [0.7]\n");
@@ -1613,6 +1616,7 @@ if (advanced) {
             fprintf(stderr, "\n");
             fprintf(stderr, "\tAdvanced options for seeding:\n");
             fprintf(stderr, "\t   --align-min-seed-length [INT]\t\tmin length of a seed [19]\n");
+            fprintf(stderr, "\t   --align-all-suffix-seeds \t\tseed with every match of min-seed-length, also where longer matches exist [off]\n");
             fprintf(stderr, "\t   --align-max-seed-length [INT]\t\tmax length of a seed [inf]\n");
             fprintf(stderr, "\t   --align-min-exact-match [FLOAT]\t\tfraction of matching nucleotides required to align sequence [0.7]\n");
 if (advanced) {

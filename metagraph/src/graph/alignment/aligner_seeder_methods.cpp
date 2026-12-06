@@ -1,5 +1,6 @@
 #include "aligner_seeder_methods.hpp"
 
+#include <set>
 #include <sdust.h>
 
 #include "graph/representation/succinct/dbg_succinct.hpp"
@@ -354,6 +355,67 @@ void SuffixSeeder<BaseSeeder>::generate_seeds() {
             }
             last_end = end;
         }
+    }
+
+    if (!this->config_.all_suffix_seeds)
+        return;
+
+    // Optionally, seed with every match of length min_seed_length, also at query positions
+    // where a longer match (e.g., a full k-mer of a closer homologue) exists. Otherwise, such
+    // longer matches hide the shorter matches of more divergent sequences in the graph.
+    const size_t k = this->graph_.get_k();
+    const size_t len = this->config_.min_seed_length;
+    if (this->query_.size() < len)
+        return;
+
+    // (query position of the seed's first character, node) of the seeds found so far;
+    // the last |len| characters of a node of a full k-mer seed are its sub-k seed
+    std::set<std::pair<size_t, node_index>> found;
+    for (const Seed &seed : seeds_) {
+        const auto &nodes = seed.get_nodes();
+        for (size_t t = 0; t < nodes.size(); ++t) {
+            size_t node_begin = static_cast<size_t>(seed.get_clipping()) + t - seed.get_offset();
+            found.emplace(node_begin + k - len, nodes[t]);
+        }
+    }
+
+    for (size_t i = 0; i + len <= this->query_.size(); ++i) {
+        std::string_view seed_seq = this->query_.substr(i, len);
+        if (this->config_.seed_complexity_filter && is_low_complexity(seed_seq))
+            continue;
+
+        std::vector<node_index> alt_nodes;
+        dbg_succ.call_nodes_with_suffix_matching_longest_prefix(
+            seed_seq,
+            [&](node_index alt_node, size_t match_len) {
+                if (match_len == len && !found.count({ i, alt_node }))
+                    alt_nodes.push_back(alt_node);
+            },
+            len
+        );
+        if (alt_nodes.empty() || alt_nodes.size() > this->config_.max_num_seeds_per_locus)
+            continue;
+
+        for (node_index alt_node : alt_nodes) {
+            seeds_.emplace_back(seed_seq, std::vector<node_index>{ alt_node },
+                                this->orientation_, k - len,
+                                i, this->query_.size() - i - len);
+        }
+    }
+
+    std::sort(seeds_.begin(), seeds_.end(), [](const Seed &a, const Seed &b) {
+        return a.get_clipping() < b.get_clipping();
+    });
+
+    // the number of query characters covered by the seeds
+    this->num_matching_ = 0;
+    last_end = 0;
+    for (const Seed &seed : seeds_) {
+        size_t begin = std::max(static_cast<size_t>(seed.get_clipping()), last_end);
+        size_t end = seed.get_clipping() + seed.get_query_view().size();
+        if (end > begin)
+            this->num_matching_ += end - begin;
+        last_end = std::max(last_end, end);
     }
 }
 

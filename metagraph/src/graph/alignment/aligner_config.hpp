@@ -52,6 +52,8 @@ struct DBGAlignerConfig {
     bool allow_left_trim = true;
     bool no_backtrack = false;
     bool seed_complexity_filter = true;
+    // keep every sub-k seed of length min_seed_length, also where longer matches exist
+    bool all_suffix_seeds = false;
 
     bool alignment_edit_distance;
     int8_t alignment_match_score;
